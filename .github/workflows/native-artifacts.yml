@@ -77,6 +77,7 @@ jobs:
           nim c -r --hints:off --mm:orc -o:"$RUNNER_TEMP/t7" tests/subtype_hook_table/main.nim | grep -q ok
           nim cpp -r --hints:off -o:"$RUNNER_TEMP/t8" tests/subtype_hook_table/main.nim | grep -q ok
           sh tests/method_dispatch_table_lib/run.sh | grep -q ok
+          nim c -r --hints:off -o:"$RUNNER_TEMP/t9" tests/get_check_options.nim | grep -q ok
 
       - name: Package prefix
         run: |

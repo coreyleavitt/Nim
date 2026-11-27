@@ -1,0 +1,147 @@
+macros.getCheckOptions (new; not an upstream backport).
+
+A routine runs with the check options the compiler recorded on its symbol
+(`PSym.options`: what `semProcAux` captures at the declaration and what the
+code generator compiles the body under). No macro API reads them. A reader of
+the source can place a written `{.push checks: off.}`, but not the options of a
+routine a macro or a template produced inside a push region, one declared
+between a push and a pop a macro built, or one under an importer's push: the
+pragma that set them is written nowhere near the routine, and `compileOption`
+reports the options where it is itself expanded.
+
+This patch makes the compiler say so. `std/macros` gains
+
+    type RoutineCheck = enum
+      rcObjCheck, rcFieldCheck, rcRangeCheck, rcBoundsCheck, rcOverflowCheck,
+      rcNaNCheck, rcInfCheck, rcStaticBoundsCheck, rcStyleCheck, rcAssert
+    proc getCheckOptions(routine: NimNode): set[RoutineCheck]
+
+`RoutineCheck` is the compiler's `ChecksOptions` (the options `checks` turns
+together), one member per `TOption` in that enum's order; `getCheckOptions`
+takes a routine symbol (proc, func, method, converter, iterator or macro; a
+template, whose body compiles under the routine it expands into, is refused)
+or a routine definition whose name slot is one, and returns the options on
+it. It is a VM callback (`stdlib.macros.getCheckOptionsBits`, one bit per
+member; the set is built in `macros.nim`), as `isExported` and `symBodyHash`
+are. An instantiated generic carries its generic's options; a template's or an
+inline iterator's body compiles under the routine it expands into; a push among
+a routine's own statements is in its body, not on its symbol.
+
+`defined(nimHasGetCheckOptions)` announces the API. No code generation changes,
+no platform-specific code: every backend and both Windows toolchains take the
+same path.
+
+Consumer: nelli's check-option resolver (RFC-0016 W4, `check_options.nim`)
+asks the compiler first and keeps its text scan as the fallback for a
+toolchain without the API.
+
+Repro: tests/get_check_options.nim (a plain proc, a proc under a push, the
+statement form, a macro-emitted and a template-generated proc inside a push
+region, a generic instantiated under another region, a nested proc under a
+push in its host's body).
+
+diff -ruN nimsrc.orig/compiler/condsyms.nim nimsrc/compiler/condsyms.nim
+--- a/compiler/condsyms.nim
++++ b/compiler/condsyms.nim
+@@ -142,6 +142,7 @@
+   defineSymbol("nimHasTopDownInference")
+   defineSymbol("nimHasMethodDispatchTable")
+   defineSymbol("nimHasSubtypeHookTable")
++  defineSymbol("nimHasGetCheckOptions")
+   defineSymbol("nimHasTemplateRedefinitionPragma")
+   defineSymbol("nimHasCstringCase")
+   defineSymbol("nimHasCallsitePragma")
+diff -ruN nimsrc.orig/compiler/vmops.nim nimsrc/compiler/vmops.nim
+--- a/compiler/vmops.nim
++++ b/compiler/vmops.nim
+@@ -299,6 +299,30 @@
+       stackTrace2(c, "isExported() requires a symbol. '$#' is of kind '$#'" % [$n, $n.kind], n)
+     setResult(a, sfExported in n.sym.flags)
+ 
++  registerCallback c, "stdlib.macros.getCheckOptionsBits", proc(a: VmArgs) =
++    # `macros.getCheckOptions`: the check options recorded on a routine's
++    # symbol (`PSym.options`, what `semProcAux` captured at its declaration and
++    # what the code generator compiles its body under), one bit per
++    # `macros.RoutineCheck` member, in that enum's order.
++    var n = getNode(a, 0)
++    if n.kind in routineDefs + nkLambdaKinds and n.len > namePos: n = n[namePos]
++    while n.kind in {nkPostfix, nkPragmaExpr} and n.len > 0:
++      n = n[if n.kind == nkPostfix: 1 else: 0]
++    if n.kind != nkSym or n.sym.kind notin skProcKinds - {skTemplate}:
++      # a template has no options of its own: its body compiles under the
++      # routine it expands into
++      stackTrace2(c, "getCheckOptions() requires a routine symbol or a routine definition (not a template). '$#' is of kind '$#'" % [$n, $n.kind], n)
++      # inside `compiles` the error is counted, not raised
++      setResult(a, 0)
++      return
++    const order = [optObjCheck, optFieldCheck, optRangeCheck, optBoundsCheck,
++                   optOverflowCheck, optNaNCheck, optInfCheck,
++                   optStaticBoundsCheck, optStyleCheck, optAssert]
++    var bits = 0
++    for i, o in order:
++      if o in n.sym.options: bits = bits or (1 shl i)
++    setResult(a, bits)
++
+   registerCallback c, "stdlib.macrocache.hasKey", proc (a: VmArgs) =
+     let
+       table = getString(a, 0)
+diff -ruN nimsrc.orig/lib/core/macros.nim nimsrc/lib/core/macros.nim
+--- a/lib/core/macros.nim
++++ b/lib/core/macros.nim
+@@ -1780,6 +1780,56 @@
+   ## Returns whether the symbol is exported or not.
+   raiseAssert "implemented in the vmops"
+ 
++type
++  RoutineCheck* = enum
++    ## A run-time check option, as `--objChecks:on|off`, `{.push checks: off.}`,
++    ## a `{.overflowChecks: off.}` statement or `{.pop.}` set it: the options
++    ## `checks` turns together. One member per compiler option, in its order.
++    rcObjCheck,          ## `objChecks`: `ObjectConversionDefect`
++    rcFieldCheck,        ## `fieldChecks`: `FieldDefect`
++    rcRangeCheck,        ## `rangeChecks`: `RangeDefect`
++    rcBoundsCheck,       ## `boundChecks`: `IndexDefect`
++    rcOverflowCheck,     ## `overflowChecks`: `OverflowDefect`, `DivByZeroDefect`
++    rcNaNCheck,          ## `nanChecks`: `FloatInvalidOpDefect`
++    rcInfCheck,          ## `infChecks`: `FloatOverflowDefect`
++    rcStaticBoundsCheck, ## `staticBoundChecks`: compile-time bound warnings
++    rcStyleCheck,        ## `styleChecks`: identifier style
++    rcAssert             ## `assertions`: whether `assert` is compiled in
++
++proc getCheckOptionsBits(n: NimNode): int {.noSideEffect.} =
++  raiseAssert "implemented in the vmops"
++
++proc getCheckOptions*(routine: NimNode): set[RoutineCheck] {.noSideEffect.} =
++  ## The check options `routine` was compiled with, as the compiler recorded
++  ## them on its symbol when it was declared: the command line's, changed by
++  ## every `{.push ...}`, `{.pop.}` and check-option statement in force at the
++  ## declaration, wherever it came from. A routine a template or a macro
++  ## produced is read exactly, which no reading of the source can do, since
++  ## the pragma that set its options need not be written anywhere near it.
++  ##
++  ## `routine` is a symbol of a proc, func, method, converter, iterator or
++  ## macro, or a routine definition (`getImpl`, a lambda) whose name is one. An
++  ## instantiated generic takes its generic's options (where it was declared).
++  ## A template is refused: its body, like an inline iterator's, is compiled
++  ## under the options of the routine it expands into, so ask that routine. A
++  ## `{.push.}` among a routine's own statements is not recorded here: it is
++  ## in the body as a pragma statement.
++  ##
++  ## Available where `defined(nimHasGetCheckOptions)`.
++  runnableExamples:
++    {.push overflowChecks: off.}
++    proc unchecked(a, b: int): int = a + b
++    {.pop.}
++    proc checked(a, b: int): int = a + b
++    macro probe(p: typed): untyped =
++      let o = getCheckOptions(p)
++      newLit(rcOverflowCheck in o)
++    doAssert not probe(unchecked)
++    doAssert probe(checked)
++  let bits = getCheckOptionsBits(routine)
++  for o in RoutineCheck:
++    if (bits and (1 shl ord(o))) != 0: result.incl o
++
+ proc extractDocCommentsAndRunnables*(n: NimNode): NimNode =
+   ## returns a `nnkStmtList` containing the top-level doc comments and
+   ## runnableExamples in `a`, stopping at the first child that is neither.
