@@ -12,6 +12,12 @@
 #          allocating thread exits = use-after-free; pooled MemRegions (merged, devel-only)
 #   #26076 (fixes #26025)  stale hook flags from forward type declarations (merged,
 #          version-2-2; does not cover the nested-Table shape, see bug-fwdref-table-copy)
+#   #24461  a packed case object's `#pragma pack(pop)` emitted into the wrong builder
+#          under vcc, leaking the pack to later types (merged, devel)
+#   0008 (ours)  per-binary method dispatch table, `nimHasMethodDispatchTable`
+#   0009 (ours)  per-binary subtype-hook table, `nimHasSubtypeHookTable`
+#   0010 (ours)  `macros.getCheckOptions` reads a routine's check options off its
+#          symbol, `nimHasGetCheckOptions`
 #
 # Patches are a real, ordered series under patches/<ver>/ (see build-nim.sh) so
 # additional, less-trivial backports can be sequenced deterministically.
@@ -51,11 +57,11 @@ RUN printf 'export PATH=/opt/nim/2.2.10-patched/bin:/root/.nimble/bin:$PATH\n' \
       > /etc/profile.d/nim.sh
 
 LABEL org.opencontainers.image.title="Nim (patched dev base)" \
-      org.opencontainers.image.description="Nim 2.2.10 + backport series (#25855, #25858, #26093, #26017, #26110, #26076), nimble + tools, gcc/clang on openSUSE Tumbleweed" \
+      org.opencontainers.image.description="Nim 2.2.10 + backport series (#25855, #25858, #26093, #26017, #26110, #26076, #24461) and patches 0008-0010 (dispatch table, subtype-hook table, getCheckOptions), nimble + tools, gcc/clang on openSUSE Tumbleweed" \
       org.opencontainers.image.source="https://github.com/coreyleavitt/nim" \
       org.opencontainers.image.base.name="docker.io/opensuse/tumbleweed" \
       dev.leavitt.nim.version="2.2.10" \
-      dev.leavitt.nim.patches="nim-lang/Nim#25855,nim-lang/Nim#25858,nim-lang/Nim#26093,nim-lang/Nim#26017,nim-lang/Nim#26110,nim-lang/Nim#26076"
+      dev.leavitt.nim.patches="nim-lang/Nim#25855,nim-lang/Nim#25858,nim-lang/Nim#26093,nim-lang/Nim#26017,nim-lang/Nim#26110,nim-lang/Nim#26076,nim-lang/Nim#24461,0008-method-dispatch-table,0009-subtype-hook-table,0010-get-check-options"
 
 WORKDIR /work
 CMD ["bash"]
