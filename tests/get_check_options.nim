@@ -62,6 +62,66 @@ proc allOff(a, b: int): int = a + b
 
 proc afterPop(a, b: int): int = a + b
 
+# Each member, one at a time: flip exactly one option in a push region and
+# require that exactly that member differs from the baseline. This pins the
+# RoutineCheck order against the `order` array in vmops.nim end to end. A
+# member is flipped off when the baseline has it on and on when it is off
+# (nanChecks and infChecks default off).
+{.push objChecks: off.}
+proc flipObj(a: int): int = a
+{.pop.}
+{.push fieldChecks: off.}
+proc flipField(a: int): int = a
+{.pop.}
+{.push rangeChecks: off.}
+proc flipRange(a: int): int = a
+{.pop.}
+{.push boundChecks: off.}
+proc flipBounds(a: int): int = a
+{.pop.}
+{.push overflowChecks: off.}
+proc flipOverflow(a: int): int = a
+{.pop.}
+{.push nanChecks: on.}
+proc flipNaN(a: int): int = a
+{.pop.}
+{.push infChecks: on.}
+proc flipInf(a: int): int = a
+{.pop.}
+{.push staticBoundChecks: on.}
+proc flipStaticBounds(a: int): int = a
+{.pop.}
+{.push styleChecks: off.}
+proc flipStyle(a: int): int = a
+{.pop.}
+{.push assertions: off.}
+proc flipAssert(a: int): int = a
+{.pop.}
+
+# The per-routine forms. On 2.2.10 neither `proc f() {.overflowChecks: off.}`
+# (header) nor a bare `{.overflowChecks: off.}` statement inside a body
+# compiles ("invalid pragma"), so neither can be recorded. The form that does
+# compile inside a body is push/pop; it is the routine's own statement, not
+# part of its recorded options (documented on getCheckOptions): the routine
+# keeps the options in force at its declaration.
+proc bodyPush(a, b: int): int =
+  {.push overflowChecks: off.}
+  result = a + b
+  {.pop.}
+
+
+# A push around one routine, with `checks: off`, then restored.
+{.push checks: off.}
+proc onlyThis(a, b: int): int = a + b
+{.pop.}
+proc nextOne(a, b: int): int = a + b
+
+# Generic instantiated under a different push region than its declaration.
+proc genericDecl[T](a, b: T): T = a + b       # declared with overflow on
+{.push overflowChecks: off.}
+discard genericDecl(1, 2)                      # instantiated with it off
+{.pop.}
+
 proc host(): int =
   {.push fieldChecks: off.}
   proc inner(a: int): int = a
@@ -104,6 +164,29 @@ doAssert optsOfCallee(genericPushed(1, 2)) == base - {rcOverflowCheck}
 # options of its own and is refused.
 doAssert opts(emitInside) == base - {rcOverflowCheck}
 doAssert not compiles(opts(gen))
+
+let flips = [(opts(flipObj), rcObjCheck), (opts(flipField), rcFieldCheck),
+             (opts(flipRange), rcRangeCheck), (opts(flipBounds), rcBoundsCheck),
+             (opts(flipOverflow), rcOverflowCheck), (opts(flipNaN), rcNaNCheck),
+             (opts(flipInf), rcInfCheck),
+             (opts(flipStaticBounds), rcStaticBoundsCheck),
+             (opts(flipStyle), rcStyleCheck), (opts(flipAssert), rcAssert)]
+for (got, member) in flips:
+  doAssert (got - base) + (base - got) == {member},
+           $member & ": differs by " & $((got - base) + (base - got))
+
+# Push inside a body: not recorded on the routine.
+doAssert opts(bodyPush) == base, $opts(bodyPush)
+# push checks: off around a single routine, and restored after it.
+doAssert opts(onlyThis) * {rcObjCheck, rcFieldCheck, rcRangeCheck,
+                           rcBoundsCheck, rcOverflowCheck, rcAssert} == {}
+doAssert opts(nextOne) == base
+# Generic: the instance reports the declaration's options, not the push
+# region it was instantiated under.
+{.push overflowChecks: off.}
+doAssert optsOfCallee(genericDecl(1'i8, 2'i8)) == base,
+         $optsOfCallee(genericDecl(1'i8, 2'i8))
+{.pop.}
 
 doAssert host() == 2
 doAssert not compiles(opts(42))
