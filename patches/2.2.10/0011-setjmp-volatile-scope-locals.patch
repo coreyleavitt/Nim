@@ -1,0 +1,214 @@
+Volatile cleanup locals for injectdestructors' hidden try under setjmp
+exceptions (new; upstream issue to be filed).
+
+Under `--exceptions:setjmp`, injectdestructors (`processScope`,
+`processScopeExpr`) wraps every scope that owns a destructor in a hidden
+`try`/`finally`. In C that `try` is a `setjmp`: the scope's locals are
+declared before it, first written after it, and read again by the `finally`
+(the `=destroy` calls) after a raise `longjmp`s back. They were not
+`volatile`, so their values there are indeterminate (C11 7.13.2.1p3). At any
+optimisation level gcc keeps them in callee-saved registers, the `longjmp`
+restores their values at the `setjmp` (nil), and the cleanup destroys
+nothing: every owned local of every frame a raise unwinds leaks. sempass2's
+`makeVolatile` covers locals written in a written `try`; the hidden `try` is
+made after sempass2 has run.
+
+When the hidden `try` is emitted under setjmp exceptions, every local the
+`finally` reads is marked `sfVolatile` (the flag cgen already honours for
+`makeVolatile`): the scope's own locals, the temporaries it introduces, and
+outer locals written inside an inner scope. A by-value `sink` parameter the
+body moves from is reset after the `setjmp`, so the cleanup read its stale
+pre-move value and destroyed what the body had handed on (a double free):
+`genProcParams` emits `volatile` for a by-value `sfVolatile` parameter, and
+`genProcAux` builds the header after `injectDestructorCalls` so the flag
+reaches it. A qualifier on a parameter is not part of the function type, so
+prototypes emitted before the definition stay compatible. goto exceptions and
+the C++ backend's native exceptions take no new path.
+
+Measured on 2.2.10 + 0001-0010 (destroy calls over 1000 raises, gcc 16):
+
+    shape                   setjmp -d:release   patched   goto
+    scope local             0                   1000      1000
+    compiler temporary      0                   1000      1000
+    outer local, inner scope 0                   1000      1000
+    sink param moved out    1000 early, SIGSEGV 0 + 1000  0 + 1000
+
+Consumer: nelli's ASan lane (setjmp, `--debugger:native`) leaked a walk's
+locals and its Z3 context on every raise through the engine (RFC-0016
+INT-156).
+
+Repro: tests/setjmp_volatile_scope_locals.nim; the upstream-shaped testament
+test is tests/destructor/tsetjmp_volatile_scope_locals.nim below.
+
+diff -ruN nimsrc.orig/compiler/ccgtypes.nim nimsrc/compiler/ccgtypes.nim
+--- a/compiler/ccgtypes.nim
++++ b/compiler/ccgtypes.nim
+@@ -629,6 +629,9 @@ proc genProcParams(m: BModule; t: PType, rettype, params: var Rope,
+     else:
+       typ = (getTypeDescAux(m, param.typ, check, descKind))
+     typ.add(" ")
++    if sfVolatile in param.flags and lfIndirect notin param.loc.flags:
++      # a by-value parameter the cleanup of a setjmp scope reads (injectdestructors)
++      typ.add("volatile ")
+     if sfNoalias in param.flags:
+       typ.add("NIM_NOALIAS ")
+     if sfCodegenDecl notin param.flags:
+diff -ruN nimsrc.orig/compiler/cgen.nim nimsrc/compiler/cgen.nim
+--- a/compiler/cgen.nim
++++ b/compiler/cgen.nim
+@@ -1195,6 +1195,14 @@ proc isNoReturn(m: BModule; s: PSym): bool {.inline.} =
+ 
+ proc genProcAux*(m: BModule, prc: PSym) =
+   var p = newProc(prc, m)
++  assert(prc.ast != nil)
++
++  var procBody = transformBody(m.g.graph, m.idgen, prc, {})
++  if sfInjectDestructors in prc.flags:
++    procBody = injectDestructorCalls(m.g.graph, m.idgen, prc, procBody)
++
++  # the header after the injected destructors: they can mark a parameter
++  # volatile (a sink parameter a setjmp scope's cleanup reads)
+   var header = newRopeAppender()
+   let isCppMember = m.config.backend == backendCpp and sfCppMember * prc.flags != {}
+   if isCppMember:
+@@ -1202,11 +1210,6 @@ proc genProcAux*(m: BModule, prc: PSym) =
+   else:
+     genProcHeader(m, prc, header)
+   var returnStmt: Rope = ""
+-  assert(prc.ast != nil)
+-
+-  var procBody = transformBody(m.g.graph, m.idgen, prc, {})
+-  if sfInjectDestructors in prc.flags:
+-    procBody = injectDestructorCalls(m.g.graph, m.idgen, prc, procBody)
+ 
+   let tmpInfo = prc.info
+   discard freshLineInfo(p, prc.info)
+diff -ruN nimsrc.orig/compiler/injectdestructors.nim nimsrc/compiler/injectdestructors.nim
+--- a/compiler/injectdestructors.nim
++++ b/compiler/injectdestructors.nim
+@@ -584,6 +584,25 @@ proc pVarTopLevel(v: PNode; c: var Con; s: var Scope; res: PNode) =
+     else:
+       s.final.add c.genDestroy(v)
+ 
++proc makeCleanupVolatile(c: Con; n: PNode) =
++  ## Under `--exceptions:setjmp` the hidden try of a scope is a `setjmp`, and
++  ## the body writes the scope's locals after it. The cleanup reads them after
++  ## a `longjmp`, so they must be volatile (C11 7.13.2.1p3), as sempass2's
++  ## `makeVolatile` makes the locals written in a written `try`. That pass runs
++  ## before this one, so the hidden try is not covered there.
++  case n.kind
++  of nkSym:
++    let s = n.sym
++    if s.kind in {skVar, skLet, skTemp, skForVar, skParam, skResult} and
++        {sfGlobal, sfThread} * s.flags == {} and s.owner == c.owner:
++      incl(s.flags, sfVolatile)
++  of nkNone..pred(nkSym), succ(nkSym)..nkNilLit, nkTypeSection, nkProcDef,
++      nkConverterDef, nkMethodDef, nkIteratorDef, nkMacroDef, nkTemplateDef,
++      nkLambda, nkDo, nkFuncDef:
++    discard
++  else:
++    for child in n: makeCleanupVolatile(c, child)
++
+ proc processScope(c: var Con; s: var Scope; ret: PNode): PNode =
+   result = newNodeI(nkStmtList, ret.info)
+   if s.vars.len > 0:
+@@ -597,6 +616,7 @@ proc processScope(c: var Con; s: var Scope; ret: PNode): PNode =
+     for m in s.wasMoved: finSection.add m
+     for i in countdown(s.final.high, 0): finSection.add s.final[i]
+     if s.needsTry:
++      if c.graph.config.exc == excSetjmp: makeCleanupVolatile(c, finSection)
+       result.add newTryFinally(ret, finSection)
+     else:
+       result.add ret
+@@ -632,6 +652,7 @@ template processScopeExpr(c: var Con; s: var Scope; ret: PNode, processCall: unt
+   for m in s.wasMoved: finSection.add m
+   for i in countdown(s.final.high, 0): finSection.add s.final[i]
+   if s.needsTry:
++    if c.graph.config.exc == excSetjmp: makeCleanupVolatile(c, finSection)
+     result.add newTryFinally(newTree(nkStmtListExpr, cpy, processCall(tmp, s.parent[])), finSection)
+   else:
+     result.add cpy
+diff -ruN nimsrc.orig/tests/destructor/tsetjmp_volatile_scope_locals.nim nimsrc/tests/destructor/tsetjmp_volatile_scope_locals.nim
+--- /dev/null
++++ b/tests/destructor/tsetjmp_volatile_scope_locals.nim
+@@ -0,0 +1,80 @@
++discard """
++  matrix: "--mm:orc --exceptions:setjmp -d:release; --mm:orc --exceptions:setjmp -d:danger; --mm:arc --exceptions:setjmp -d:release; --mm:orc --exceptions:goto -d:release"
++  output: '''
++scopeLocal: 1000
++temporary: 1000
++sinkParam: 0 1000
++innerWrite: 1000
++'''
++"""
++
++# Under --exceptions:setjmp a scope with destructors is wrapped in a hidden
++# try whose setjmp runs before the body's first write of the scope's locals.
++# The cleanup reads them after the longjmp, so they must be volatile
++# (C11 7.13.2.1p3); otherwise an optimised build keeps them in callee-saved
++# registers, the longjmp restores the values they had at the setjmp, and the
++# cleanup destroys nothing. A by-value sink parameter the body moves from is
++# reset after the setjmp, so the cleanup reads its stale pre-move value and
++# destroys what the body handed on: a double free.
++
++type
++  O = object
++    pad: array[8, int]
++  Obj = ref O
++  E = object of CatchableError
++
++var destroyed = 0
++proc `=destroy`(x: O) = inc destroyed
++
++var acc: int
++
++proc raiser(n: int) {.noinline.} =
++  if n >= 0: raise (ref E)(msg: "x")
++
++proc scopeLocal(n: int) =
++  let x = Obj()
++  acc += x.pad[0]
++  raiser(n)
++
++proc borrow(x: Obj; n: int) {.noinline.} =
++  acc += x.pad[0]
++  raiser(n)
++
++proc temporary(n: int) =
++  borrow(Obj(), n)
++
++var keep: seq[Obj]
++
++proc sinkParam(x: sink Obj; n: int) =
++  keep.add x
++  raiser(n)
++
++proc callSinkParam(n: int) =
++  sinkParam(Obj(), n)
++
++proc innerWrite(n: int) =
++  var x: Obj
++  for i in 0 .. 0:
++    x = Obj()
++    acc += x.pad[i]
++    raiser(n)
++
++proc run(name: string; f: proc (n: int) {.nimcall.}) =
++  let d0 = destroyed
++  for i in 0 ..< 1000:
++    try: f(1)
++    except E: discard
++  echo name, ": ", destroyed - d0
++
++run("scopeLocal", scopeLocal)
++run("temporary", temporary)
++block:
++  # every object is owned by `keep`: none may be destroyed until it lets go
++  let d0 = destroyed
++  for i in 0 ..< 1000:
++    try: callSinkParam(1)
++    except E: discard
++  let during = destroyed - d0
++  keep.setLen 0
++  echo "sinkParam: ", during, " ", destroyed - d0 - during
++run("innerWrite", innerWrite)

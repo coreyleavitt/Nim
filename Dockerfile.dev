@@ -18,6 +18,8 @@
 #   0009 (ours)  per-binary subtype-hook table, `nimHasSubtypeHookTable`
 #   0010 (ours)  `macros.getCheckOptions` reads a routine's check options off its
 #          symbol, `nimHasGetCheckOptions`
+#   0011 (ours)  under setjmp exceptions, the locals a hidden destructor `try`'s
+#          cleanup reads are volatile (they leaked on every raise when optimised)
 #
 # Patches are a real, ordered series under patches/<ver>/ (see build-nim.sh) so
 # additional, less-trivial backports can be sequenced deterministically.
@@ -57,11 +59,11 @@ RUN printf 'export PATH=/opt/nim/2.2.10-patched/bin:/root/.nimble/bin:$PATH\n' \
       > /etc/profile.d/nim.sh
 
 LABEL org.opencontainers.image.title="Nim (patched dev base)" \
-      org.opencontainers.image.description="Nim 2.2.10 + backport series (#25855, #25858, #26093, #26017, #26110, #26076, #24461) and patches 0008-0010 (dispatch table, subtype-hook table, getCheckOptions), nimble + tools, gcc/clang on openSUSE Tumbleweed" \
+      org.opencontainers.image.description="Nim 2.2.10 + backport series (#25855, #25858, #26093, #26017, #26110, #26076, #24461) and patches 0008-0011 (dispatch table, subtype-hook table, getCheckOptions, setjmp volatile scope locals), nimble + tools, gcc/clang on openSUSE Tumbleweed" \
       org.opencontainers.image.source="https://github.com/coreyleavitt/nim" \
       org.opencontainers.image.base.name="docker.io/opensuse/tumbleweed" \
       dev.leavitt.nim.version="2.2.10" \
-      dev.leavitt.nim.patches="nim-lang/Nim#25855,nim-lang/Nim#25858,nim-lang/Nim#26093,nim-lang/Nim#26017,nim-lang/Nim#26110,nim-lang/Nim#26076,nim-lang/Nim#24461,0008-method-dispatch-table,0009-subtype-hook-table,0010-get-check-options"
+      dev.leavitt.nim.patches="nim-lang/Nim#25855,nim-lang/Nim#25858,nim-lang/Nim#26093,nim-lang/Nim#26017,nim-lang/Nim#26110,nim-lang/Nim#26076,nim-lang/Nim#24461,0008-method-dispatch-table,0009-subtype-hook-table,0010-get-check-options,0011-setjmp-volatile-scope-locals"
 
 WORKDIR /work
 CMD ["bash"]

@@ -51,7 +51,8 @@ jobs:
               nim cpp -r --hints:off -o:/tmp/t8 /t/subtype_hook_table/main.nim | grep -q ok
               sh /t/method_dispatch_table_lib/run.sh | grep -q ok
               nim c -r --hints:off -o:/tmp/t9 /t/get_check_options.nim | grep -q ok
-              nim c -r --hints:off --overflowChecks:off -o:/tmp/t10 /t/get_check_options.nim 2>&1 | grep -q "overflow checks on"'
+              nim c -r --hints:off --overflowChecks:off -o:/tmp/t10 /t/get_check_options.nim 2>&1 | grep -q "overflow checks on"
+              nim c -r --hints:off --mm:orc --exceptions:setjmp -d:release -o:/tmp/t11 /t/setjmp_volatile_scope_locals.nim | grep -q ok'
           done
 
       - name: Push

@@ -71,6 +71,8 @@ jobs:
               nim c -r --hints:off --mm:orc --nimcache:C:\temp\nc7 -o:C:\temp\t7.exe C:\t\subtype_hook_table\main.nim
               if (`$LASTEXITCODE -ne 0) { exit 1 }
               nim c -r --hints:off --nimcache:C:\temp\nc9 -o:C:\temp\t9.exe C:\t\get_check_options.nim
+              if (`$LASTEXITCODE -ne 0) { exit 1 }
+              nim c -r --hints:off --mm:orc -d:release --nimcache:C:\temp\nc11 -o:C:\temp\t11.exe C:\t\setjmp_volatile_scope_locals.nim
               if (`$LASTEXITCODE -ne 0) { exit 1 }"
             if ($LASTEXITCODE -ne 0) { throw "validation failed for $suffix" }
           }
