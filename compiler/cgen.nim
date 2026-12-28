@@ -1195,6 +1195,14 @@ proc isNoReturn(m: BModule; s: PSym): bool {.inline.} =
 
 proc genProcAux*(m: BModule, prc: PSym) =
   var p = newProc(prc, m)
+  assert(prc.ast != nil)
+
+  var procBody = transformBody(m.g.graph, m.idgen, prc, {})
+  if sfInjectDestructors in prc.flags:
+    procBody = injectDestructorCalls(m.g.graph, m.idgen, prc, procBody)
+
+  # the header after the injected destructors: they can mark a parameter
+  # volatile (a sink parameter a setjmp scope's cleanup reads)
   var header = newRopeAppender()
   let isCppMember = m.config.backend == backendCpp and sfCppMember * prc.flags != {}
   if isCppMember:
@@ -1202,11 +1210,6 @@ proc genProcAux*(m: BModule, prc: PSym) =
   else:
     genProcHeader(m, prc, header)
   var returnStmt: Rope = ""
-  assert(prc.ast != nil)
-
-  var procBody = transformBody(m.g.graph, m.idgen, prc, {})
-  if sfInjectDestructors in prc.flags:
-    procBody = injectDestructorCalls(m.g.graph, m.idgen, prc, procBody)
 
   let tmpInfo = prc.info
   discard freshLineInfo(p, prc.info)

@@ -584,6 +584,25 @@ proc pVarTopLevel(v: PNode; c: var Con; s: var Scope; res: PNode) =
     else:
       s.final.add c.genDestroy(v)
 
+proc makeCleanupVolatile(c: Con; n: PNode) =
+  ## Under `--exceptions:setjmp` the hidden try of a scope is a `setjmp`, and
+  ## the body writes the scope's locals after it. The cleanup reads them after
+  ## a `longjmp`, so they must be volatile (C11 7.13.2.1p3), as sempass2's
+  ## `makeVolatile` makes the locals written in a written `try`. That pass runs
+  ## before this one, so the hidden try is not covered there.
+  case n.kind
+  of nkSym:
+    let s = n.sym
+    if s.kind in {skVar, skLet, skTemp, skForVar, skParam, skResult} and
+        {sfGlobal, sfThread} * s.flags == {} and s.owner == c.owner:
+      incl(s.flags, sfVolatile)
+  of nkNone..pred(nkSym), succ(nkSym)..nkNilLit, nkTypeSection, nkProcDef,
+      nkConverterDef, nkMethodDef, nkIteratorDef, nkMacroDef, nkTemplateDef,
+      nkLambda, nkDo, nkFuncDef:
+    discard
+  else:
+    for child in n: makeCleanupVolatile(c, child)
+
 proc processScope(c: var Con; s: var Scope; ret: PNode): PNode =
   result = newNodeI(nkStmtList, ret.info)
   if s.vars.len > 0:
@@ -597,6 +616,7 @@ proc processScope(c: var Con; s: var Scope; ret: PNode): PNode =
     for m in s.wasMoved: finSection.add m
     for i in countdown(s.final.high, 0): finSection.add s.final[i]
     if s.needsTry:
+      if c.graph.config.exc == excSetjmp: makeCleanupVolatile(c, finSection)
       result.add newTryFinally(ret, finSection)
     else:
       result.add ret
@@ -632,6 +652,7 @@ template processScopeExpr(c: var Con; s: var Scope; ret: PNode, processCall: unt
   for m in s.wasMoved: finSection.add m
   for i in countdown(s.final.high, 0): finSection.add s.final[i]
   if s.needsTry:
+    if c.graph.config.exc == excSetjmp: makeCleanupVolatile(c, finSection)
     result.add newTryFinally(newTree(nkStmtListExpr, cpy, processCall(tmp, s.parent[])), finSection)
   else:
     result.add cpy

@@ -629,6 +629,9 @@ proc genProcParams(m: BModule; t: PType, rettype, params: var Rope,
     else:
       typ = (getTypeDescAux(m, param.typ, check, descKind))
     typ.add(" ")
+    if sfVolatile in param.flags and lfIndirect notin param.loc.flags:
+      # a by-value parameter the cleanup of a setjmp scope reads (injectdestructors)
+      typ.add("volatile ")
     if sfNoalias in param.flags:
       typ.add("NIM_NOALIAS ")
     if sfCodegenDecl notin param.flags:
