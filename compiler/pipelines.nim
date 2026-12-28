@@ -194,6 +194,8 @@ proc processPipelineModule*(graph: ModuleGraph; module: PSym; idgen: IdGenerator
             createTypeBoundOps(graph, ctx, retTyp, disp.ast.info, idgen)
           genProcAux(m, disp)
         discard closePContext(graph, ctx, nil)
+      genMethodDispatchTable(graph, m)
+      genSubtypeHookTable(graph, m)
   of JSgenPass:
     when not defined(leanCompiler):
       discard finalJSCodeGen(graph, bModule, finalNode)

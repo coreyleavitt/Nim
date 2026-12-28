@@ -140,6 +140,9 @@ proc initDefines*(symbols: StringTableRef) =
 
   defineSymbol("nimHasEnforceNoRaises")
   defineSymbol("nimHasTopDownInference")
+  defineSymbol("nimHasMethodDispatchTable")
+  defineSymbol("nimHasSubtypeHookTable")
+  defineSymbol("nimHasGetCheckOptions")
   defineSymbol("nimHasTemplateRedefinitionPragma")
   defineSymbol("nimHasCstringCase")
   defineSymbol("nimHasCallsitePragma")

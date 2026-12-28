@@ -2122,9 +2122,12 @@ proc canRaise*(fn: PNode): bool =
     if fn.typ.n[0].kind == nkSym:
       result = false
     else:
+      # Backport of nim-lang/Nim#25855 (fixes #25851): a nil exceptionEffects
+      # slot means "effects unknown", so codegen must assume the call can raise
+      # and keep the nimErr_ check after indirect/closure calls under --panics:on.
       result = ((fn.typ.n[0].len < effectListLen) or
-        (fn.typ.n[0][exceptionEffects] != nil and
-        fn.typ.n[0][exceptionEffects].safeLen > 0))
+        fn.typ.n[0][exceptionEffects] == nil or
+        fn.typ.n[0][exceptionEffects].safeLen > 0)
   else:
     result = false
 

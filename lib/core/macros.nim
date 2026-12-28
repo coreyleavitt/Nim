@@ -1780,6 +1780,56 @@ proc isExported*(n: NimNode): bool {.noSideEffect.} =
   ## Returns whether the symbol is exported or not.
   raiseAssert "implemented in the vmops"
 
+type
+  RoutineCheck* = enum
+    ## A run-time check option, as `--objChecks:on|off`, `{.push checks: off.}`,
+    ## a `{.overflowChecks: off.}` statement or `{.pop.}` set it: the options
+    ## `checks` turns together. One member per compiler option, in its order.
+    rcObjCheck,          ## `objChecks`: `ObjectConversionDefect`
+    rcFieldCheck,        ## `fieldChecks`: `FieldDefect`
+    rcRangeCheck,        ## `rangeChecks`: `RangeDefect`
+    rcBoundsCheck,       ## `boundChecks`: `IndexDefect`
+    rcOverflowCheck,     ## `overflowChecks`: `OverflowDefect`, `DivByZeroDefect`
+    rcNaNCheck,          ## `nanChecks`: `FloatInvalidOpDefect`
+    rcInfCheck,          ## `infChecks`: `FloatOverflowDefect`
+    rcStaticBoundsCheck, ## `staticBoundChecks`: compile-time bound warnings
+    rcStyleCheck,        ## `styleChecks`: identifier style
+    rcAssert             ## `assertions`: whether `assert` is compiled in
+
+proc getCheckOptionsBits(n: NimNode): int {.noSideEffect.} =
+  raiseAssert "implemented in the vmops"
+
+proc getCheckOptions*(routine: NimNode): set[RoutineCheck] {.noSideEffect.} =
+  ## The check options `routine` was compiled with, as the compiler recorded
+  ## them on its symbol when it was declared: the command line's, changed by
+  ## every `{.push ...}`, `{.pop.}` and check-option statement in force at the
+  ## declaration, wherever it came from. A routine a template or a macro
+  ## produced is read exactly, which no reading of the source can do, since
+  ## the pragma that set its options need not be written anywhere near it.
+  ##
+  ## `routine` is a symbol of a proc, func, method, converter, iterator or
+  ## macro, or a routine definition (`getImpl`, a lambda) whose name is one. An
+  ## instantiated generic takes its generic's options (where it was declared).
+  ## A template is refused: its body, like an inline iterator's, is compiled
+  ## under the options of the routine it expands into, so ask that routine. A
+  ## `{.push.}` among a routine's own statements is not recorded here: it is
+  ## in the body as a pragma statement.
+  ##
+  ## Available where `defined(nimHasGetCheckOptions)`.
+  runnableExamples:
+    {.push overflowChecks: off.}
+    proc unchecked(a, b: int): int = a + b
+    {.pop.}
+    proc checked(a, b: int): int = a + b
+    macro probe(p: typed): untyped =
+      let o = getCheckOptions(p)
+      newLit(rcOverflowCheck in o)
+    doAssert not probe(unchecked)
+    doAssert probe(checked)
+  let bits = getCheckOptionsBits(routine)
+  for o in RoutineCheck:
+    if (bits and (1 shl ord(o))) != 0: result.incl o
+
 proc extractDocCommentsAndRunnables*(n: NimNode): NimNode =
   ## returns a `nnkStmtList` containing the top-level doc comments and
   ## runnableExamples in `a`, stopping at the first child that is neither.

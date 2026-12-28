@@ -299,6 +299,30 @@ proc registerAdditionalOps*(c: PCtx) =
       stackTrace2(c, "isExported() requires a symbol. '$#' is of kind '$#'" % [$n, $n.kind], n)
     setResult(a, sfExported in n.sym.flags)
 
+  registerCallback c, "stdlib.macros.getCheckOptionsBits", proc(a: VmArgs) =
+    # `macros.getCheckOptions`: the check options recorded on a routine's
+    # symbol (`PSym.options`, what `semProcAux` captured at its declaration and
+    # what the code generator compiles its body under), one bit per
+    # `macros.RoutineCheck` member, in that enum's order.
+    var n = getNode(a, 0)
+    if n.kind in routineDefs + nkLambdaKinds and n.len > namePos: n = n[namePos]
+    while n.kind in {nkPostfix, nkPragmaExpr} and n.len > 0:
+      n = n[if n.kind == nkPostfix: 1 else: 0]
+    if n.kind != nkSym or n.sym.kind notin skProcKinds - {skTemplate}:
+      # a template has no options of its own: its body compiles under the
+      # routine it expands into
+      stackTrace2(c, "getCheckOptions() requires a routine symbol or a routine definition (not a template). '$#' is of kind '$#'" % [$n, $n.kind], n)
+      # inside `compiles` the error is counted, not raised
+      setResult(a, 0)
+      return
+    const order = [optObjCheck, optFieldCheck, optRangeCheck, optBoundsCheck,
+                   optOverflowCheck, optNaNCheck, optInfCheck,
+                   optStaticBoundsCheck, optStyleCheck, optAssert]
+    var bits = 0
+    for i, o in order:
+      if o in n.sym.options: bits = bits or (1 shl i)
+    setResult(a, bits)
+
   registerCallback c, "stdlib.macrocache.hasKey", proc (a: VmArgs) =
     let
       table = getString(a, 0)

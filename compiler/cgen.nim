@@ -2356,6 +2356,157 @@ proc finalCodegenActions*(graph: ModuleGraph; m: BModule; n: PNode) =
   let mm = m
   m.g.modulesClosed.add mm
 
+proc genMethodDispatchTable*(graph: ModuleGraph; m: BModule) =
+  ## A per-binary table of what each method dispatcher can run, and an
+  ## accessor for it, so a program (a re-executed replay child) can ask which
+  ## body a dispatcher would choose instead of guessing the override set: an
+  ## override may sit in a module the asker cannot see, and two modules may
+  ## declare the same override (the dispatcher silently picks one).
+  ##
+  ##   void* nimMethodDispatchTable(NI* count)
+  ##
+  ## returns `count` rows of {bucket, fn, recv}: `bucket` is the address of the
+  ## bucket's dispatcher, `fn` the address of the method body one branch of it
+  ## calls, `recv` the NUL-terminated name of that branch's receiver type. Rows
+  ## are in the dispatcher's if-chain order, so the first row of a bucket whose
+  ## receiver the dynamic type inherits from is the body that runs. `count` is
+  ## -1 when dispatch is not an if-chain (`--experimental:vtables`).
+  ## The rows are static const data. Main module of an executable only: a
+  ## static or dynamic library would export a symbol every other Nim binary
+  ## linking it also defines, and the accessor is called only by code in the
+  ## same binary, so it has hidden visibility.
+  if sfMainModule notin m.module.flags: return
+  let conf = m.config
+  if {optGenDynLib, optGenStaticLib} * conf.globalOptions != {}: return
+  let chain = optMultiMethods in conf.globalOptions or
+      conf.selectedGC notin {gcArc, gcAtomicArc, gcOrc} or
+      vtables notin conf.features
+  var rows = ""
+  var count = 0
+  if chain:
+    for bucket in 0..<graph.methods.len:
+      let disp = graph.methods[bucket].dispatcher
+      if disp.loc.snippet == "": continue
+      for meth in graph.methods[bucket].methods:
+        genProc(m, meth)
+        if meth.loc.snippet == "": continue
+        let recv = typeToString(meth.typ.firstParamType.skipTypes(skipPtrs))
+        rows.add "\t{(void*)&" & disp.loc.snippet & ", (void*)&" &
+                 meth.loc.snippet & ", " & $makeCString(recv) & "},\n"
+        inc count
+  m.s[cfsProcs].add "\nstatic NIM_CONST struct { void* bucket; void* fn; " &
+    "char const* recv; } nimMethodDispatchRows[] = {\n" & rows &
+    "\t{0, 0, 0}\n};\n" &
+    "NIM_EXTERNC N_LIB_PRIVATE N_CDECL(void*, nimMethodDispatchTable)(NI* count) {\n" &
+    "\t*count = " & $(if chain: count else: -1) & ";\n" &
+    "\treturn (void*)nimMethodDispatchRows;\n}\n"
+
+proc genSubtypeHookTable*(graph: ModuleGraph; m: BModule) =
+  ## A per-binary table of the user lifetime hooks a value of each subtype may
+  ## run, so a program (nelli's replay) can ask what a `ref` of an object
+  ## hierarchy may hold instead of guessing: a subtype may be declared in a
+  ## module the asker cannot see, and need only be constructed somewhere.
+  ##
+  ##   void* nimSubtypeHookTable(NI* count)
+  ##
+  ## returns `count` rows of {base, sub, hook, open}. A row names a proper
+  ## ancestor `base` of an inheriting object type `sub` whose RTTI this binary
+  ## emits (every type a header is written for, so every type a `ref` of
+  ## `base` may hold), and one user-written lifetime hook (`=destroy`, `=copy`,
+  ## `=sink`, `=dup`, `=wasMoved`, `=trace`, `=deepCopy`) a value of `sub` may
+  ## run: its own, those of every type it holds, and those of every subtype a
+  ## `ref` or `ptr` it holds may point to. `hook` is NULL when `sub` reaches
+  ## none (the row records the subtype only). `open` is 1 when `sub` holds a
+  ## closure, whose environment's hooks cannot be listed. Names are
+  ## `module.Type` (the declaring module's name and the type symbol's name; a
+  ## `ref object` declares the object type `T:ObjectType`). `count` is -1 when
+  ## the memory manager is not arc/orc (no lifetime hooks run on that path).
+  ## Main module of an executable only, hidden visibility, as
+  ## `nimMethodDispatchTable`.
+  if sfMainModule notin m.module.flags: return
+  let conf = m.config
+  if {optGenDynLib, optGenStaticLib} * conf.globalOptions != {}: return
+  let listed = conf.selectedGC in {gcArc, gcAtomicArc, gcOrc}
+  proc idKey(t: PType): string = $t.itemId.module & ":" & $t.itemId.item
+  proc qualName(t: PType): string =
+    if t.sym == nil: "" else: getModule(t.sym).name.s & "." & t.sym.name.s
+  proc inherits(s, a: PType): bool =
+    var b = s.baseClass
+    while b != nil:
+      let o = b.skipTypes(skipPtrs)
+      if o.itemId == a.itemId: return true
+      b = o.baseClass
+    false
+  var rows = ""
+  var count = 0
+  if listed:
+    var done = initHashSet[string]()
+    var i = 0
+    while i < m.g.rttiSubtypes.len:   # genProc below may emit more RTTI
+      let s = m.g.rttiSubtypes[i]
+      inc i
+      if s.idKey in done: continue
+      done.incl s.idKey
+      var hooks: seq[PSym] = @[]
+      var open = false
+      var seen = initHashSet[string]()
+      proc walk(t: PType) =
+        if t == nil or t.idKey in seen: return
+        seen.incl t.idKey
+        for op in TTypeAttachedOp:
+          let h = getAttachedOp(graph, t, op)
+          if h != nil and sfOverridden in h.flags and h notin hooks: hooks.add h
+        case t.kind
+        of tyGenericInst, tyAlias, tySink, tyOwned, tyDistinct, tyInferred,
+           tyVar, tyLent, tySequence, tyArray, tyOpenArray, tyVarargs,
+           tyUncheckedArray:
+          if t.len > 0: walk(t.skipModifier)
+        of tyObject:
+          if t.len > 0: walk(t.baseClass)
+          proc walkN(n: PNode) =
+            if n == nil: return
+            case n.kind
+            of nkSym: walk(n.sym.typ)
+            of nkRecList, nkRecCase, nkOfBranch, nkElse:
+              for c in n: walkN(c)
+            else: discard
+          walkN(t.n)
+        of tyTuple:
+          for k in t.kids: walk(k)
+        of tyRef, tyPtr:
+          if t.len > 0:
+            walk(t.elementType)
+            let o = t.elementType.skipTypes(abstractInst)
+            if o.kind == tyObject:
+              for s2 in m.g.rttiSubtypes:
+                if inherits(s2, o): walk(s2)
+        of tyProc:
+          if t.callConv == ccClosure: open = true
+        else: discard
+      walk(s)
+      var cells: seq[string] = @[]
+      if open:
+        cells.add "0, 1"
+      for h in hooks:
+        genProc(m, h)
+        if h.loc.snippet == "": cells.add "0, 1"
+        else: cells.add "(void*)&" & h.loc.snippet & ", 0"
+      if cells.len == 0: cells.add "0, 0"
+      let sub = makeCString(qualName(s))
+      var b = s.baseClass
+      while b != nil:
+        let a = b.skipTypes(skipPtrs)
+        for c in cells:
+          rows.add "\t{" & $makeCString(qualName(a)) & ", " & $sub & ", " & c & "},\n"
+          inc count
+        b = a.baseClass
+  m.s[cfsProcs].add "\nstatic NIM_CONST struct { char const* base; " &
+    "char const* sub; void* hook; NI open; } nimSubtypeHookRows[] = {\n" & rows &
+    "\t{0, 0, 0, 0}\n};\n" &
+    "NIM_EXTERNC N_LIB_PRIVATE N_CDECL(void*, nimSubtypeHookTable)(NI* count) {\n" &
+    "\t*count = " & $(if listed: count else: -1) & ";\n" &
+    "\treturn (void*)nimSubtypeHookRows;\n}\n"
+
 proc genForwardedProcs(g: BModuleList) =
   # Forward declared proc:s lack bodies when first encountered, so they're given
   # a second pass here

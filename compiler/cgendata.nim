@@ -123,6 +123,7 @@ type
     generatedHeader*: BModule
     typeInfoMarker*: TypeCacheWithOwner
     typeInfoMarkerV2*: TypeCacheWithOwner
+    rttiSubtypes*: seq[PType] # object types with a base whose RTTI v2 is emitted
     config*: ConfigRef
     graph*: ModuleGraph
     strVersion*, seqVersion*: int # version of the string/seq implementation to use

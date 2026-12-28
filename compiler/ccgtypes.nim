@@ -1796,6 +1796,12 @@ proc genTypeInfoV2(m: BModule; t: PType; info: TLineInfo): Rope =
     return prefixTI.rope & result & ")".rope
 
   m.g.typeInfoMarkerV2[sig] = (str: result, owner: owner)
+  block:
+    # the subtype-hook table (genSubtypeHookTable): an inheriting object whose
+    # header this binary can write, so a `ref` of an ancestor may hold one
+    let o = t.skipTypes(abstractInst)
+    if o.kind == tyObject and o.baseClass != nil:
+      m.g.rttiSubtypes.add o
   if m.compileToCpp or m.hcrOn:
     genTypeInfoV2OldImpl(m, t, origType, result, info)
   else:
